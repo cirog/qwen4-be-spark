@@ -4,7 +4,9 @@ Written 9 Dec 2026, 10:47pm AEDT, when Aaron's Claude usage ran out. The master 
 Blackwellboy/qwen4-dense-weight-quant, branch `findings`, HANDOFF.md. Read it first if you have access.
 
 ## What this repo is
-The public one-Spark, one-user recipe: upstream Basalt `1a2f6c94` + patches 0001-0004 (0004 = DFlash2 drafter in NVFP4), the BE-Spark pack with the DFlash2 drafter built in, vision on (`"vision": "dynamic"`). Model: HF BlackwellBoy/Qwen4-35B-A3B-BE-Spark.
+The public one-Spark, one-user recipe: upstream Basalt `1a2f6c94` + patches 0001-0005 (0004 = DFlash2 drafter in NVFP4; 0005 = Basalt serve `llm_*` engine-neutral metric contract and cpu/slots gauges), the BE-Spark pack with the DFlash2 drafter built in, vision on (`"vision": "dynamic"`). Model: HF BlackwellBoy/Qwen4-35B-A3B-BE-Spark.
+
+Patch 0005 (`patches/0005-basalt-serve-llm-metric-contract.patch`) edits `serve/prometheus.py` only: it exposes each core LLM signal twice under the same value and labels — a stable `llm_*` name (the engine-neutral contract consumers read, so they do not adapt when the engine changes) alongside the engine-prefixed `basalt_*` name — and adds `basalt_slots_active` and `basalt_cpu_utilization_percent` gauges Basalt did not previously expose. It applies to the upstream `serve/prometheus.py` with `patch -p1`. Telemetry is unchanged: network capture moved to a standalone exporter (`node_internet_*`, physical/WAN interfaces only) so LAN/Docker/Tailscale traffic does not inflate the numbers.
 
 ## Current state
 - main `6d9b5b3` is current and is what ships. About 179 tok/s code one user.

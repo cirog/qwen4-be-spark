@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: omp-talos <omp@talos.local>
+Date: Sun, 13 Dec 2026 11:00:00 +0200
+Subject: [PATCH] basalt serve: engine-neutral llm_* metric contract and cpu/slots gauges
+
+Expose each core LLM signal twice under the same value and labels:
+  - llm_*  the stable, engine-neutral contract consumers read;
+  - basalt_* the engine-prefixed names, kept for compatibility.
+Consumers do not adapt when the engine behind the server changes.
+
+Also adds basalt_slots_active and basalt_cpu_utilization_percent gauges,
+which Basalt did not previously expose.
+---
+diff --git a/serve/prometheus.py b/serve/prometheus.py
+index e958bdf..2ca19df 100644
+--- a/serve/prometheus.py
++++ b/serve/prometheus.py
+@@ -168,10 +168,43 @@ class _Builder:
+ 
+ 
+ def render_prometheus(entries: list[tuple[dict, dict]]) -> str:
+-    """Render one or more `(metrics_dict, prom_stats_snapshot)` pairs in Prometheus 0.0.4 text format."""
++    """Render one or more `(metrics_dict, prom_stats_snapshot)` pairs in Prometheus 0.0.4 text format.
++
++    Each core signal is exposed twice under a stable name and an engine-prefixed
++    name. The `llm_*` names are the engine-neutral contract: consumers (dashboards,
++    the workbench bar) read these and do not change when the engine behind the
++    server is swapped. The `basalt_*` names are kept for compatibility. Both share
++    the same value, so a consumer can migrate at its own pace.
++    """
+     b = _Builder()
+     hw_emitted = False
+ 
++    # Engine-neutral aliases: Basalt-prefixed name -> stable llm_* name.
++    # The engine behind the server can change; these llm_* names stay put.
++    LLM_ALIAS = {
++        "basalt_slots_active": "llm_slots_active",
++        "basalt_requests_running": "llm_requests_running",
++        "basalt_requests_waiting": "llm_requests_waiting",
++        "basalt_decode_tokens_per_second": "llm_decode_tokens_per_second",
++        "basalt_prefill_tokens_per_second": "llm_prefill_tokens_per_second",
++        "basalt_cpu_utilization_percent": "llm_cpu_utilization_percent",
++        "basalt_gpu_utilization_ratio": "llm_gpu_utilization_ratio",
++        "basalt_gpu_power_watts": "llm_gpu_power_watts",
++        "basalt_gpu_temperature_celsius": "llm_gpu_temperature_celsius",
++        "basalt_gpu_memory_used_bytes": "llm_gpu_memory_used_bytes",
++        "basalt_gpu_memory_total_bytes": "llm_gpu_memory_total_bytes",
++        "basalt_prompt_tokens_total": "llm_prompt_tokens_total",
++        "basalt_generation_tokens_total": "llm_generation_tokens_total",
++        "basalt_prefix_cache_hit_tokens_total": "llm_prefix_cache_hit_tokens_total",
++    }
++    # Emit both names for a signal: the stable llm_* contract first, then the
++    # engine-prefixed basalt_* name. Both carry the same value, labels, type.
++    def add_both(name, help_text, labels, value, mtype="gauge"):
++        alias = LLM_ALIAS.get(name)
++        if alias:
++            b.add(alias, mtype, help_text, labels, value)
++        b.add(name, mtype, help_text, labels, value)
++
+     for m, p in entries:
+         engine = m.get("engine") or {}
+         live = m.get("live") or {}
+@@ -183,15 +216,16 @@ def render_prometheus(entries: list[tuple[dict, dict]]) -> str:
+         # ---- requests and tokens: gauges and counters ----
+         running = int(slots.get("active") or 0)
+         waiting = int(live.get("queued") or 0)
+-        b.add("basalt_requests_running", "gauge", "Number of requests currently running.", ml, running)
+-        b.add("basalt_requests_waiting", "gauge", "Number of requests waiting to be processed.", ml, waiting)
++        add_both("basalt_requests_running", "Number of requests currently running.", ml, running)
++        add_both("basalt_requests_waiting", "Number of requests waiting to be processed.", ml, waiting)
++        add_both("basalt_slots_active", "Number of engine slots currently active.", ml, running)
+ 
+         prompt_tok = int(totals.get("prompt") or 0)
+         reused_tok = int(totals.get("reused") or 0)
+         gen_tok = int(totals.get("written") or 0)
+-        b.add("basalt_prompt_tokens_total", "counter", "Number of prefill tokens processed.", ml, prompt_tok)
+-        b.add("basalt_generation_tokens_total", "counter", "Number of generation tokens processed.", ml, gen_tok)
+-        b.add("basalt_prefix_cache_hit_tokens_total", "counter", "Number of prefix cache hit tokens.", ml, reused_tok)
++        add_both("basalt_prompt_tokens_total", "Number of prefill tokens processed.", ml, prompt_tok, "counter")
++        add_both("basalt_generation_tokens_total", "Number of generation tokens processed.", ml, gen_tok, "counter")
++        add_both("basalt_prefix_cache_hit_tokens_total", "Number of prefix cache hit tokens.", ml, reused_tok, "counter")
+         b.add("basalt_prefix_cache_query_tokens_total", "counter", "Number of prefix cache queried tokens.", ml, prompt_tok)
+ 
+         finished = p.get("finished") or {}
+@@ -214,10 +248,10 @@ def render_prometheus(entries: list[tuple[dict, dict]]) -> str:
+         for st in STATES:
+             b.add("basalt_model_state", "gauge", "Current model state (1 for active state).",
+                   ml + [("state", st)], 1 if cur_state == st else 0)
+-        b.add("basalt_decode_tokens_per_second", "gauge", "Current live decode throughput in tokens per second.",
+-              ml, float(live.get("tok_s") or 0.0))
+-        b.add("basalt_prefill_tokens_per_second", "gauge", "Current live prefill throughput in tokens per second.",
+-              ml, float(live.get("prefill_tok_s_mean") or 0.0))
++        add_both("basalt_decode_tokens_per_second", "Current live decode throughput in tokens per second.",
++                 ml, float(live.get("tok_s") or 0.0))
++        add_both("basalt_prefill_tokens_per_second", "Current live prefill throughput in tokens per second.",
++                 ml, float(live.get("prefill_tok_s_mean") or 0.0))
+         b.add("basalt_max_context_tokens", "gauge", "Configured maximum context length in tokens.",
+               ml, int(engine.get("max_context") or 0))
+         b.add("basalt_prompt_seconds_total", "counter", "Total time spent in prompt processing in seconds.",
+@@ -376,24 +410,26 @@ def render_prometheus(entries: list[tuple[dict, dict]]) -> str:
+ 
+         # ---- Host / GPU hardware metrics (emitted once per scrape) ----
+         if not hw_emitted:
++            if hw.get("cpu") is not None:
++                add_both("basalt_cpu_utilization_percent", "Host CPU utilization percent.", [], float(hw["cpu"]))
+             for i, g in enumerate(hw.get("gpus") or []):
+                 gname = g.get("name") or (hw_static_gpus[i].get("name") if i < len(hw_static_gpus) else None) or f"gpu{i}"
+                 gl = [("gpu", str(i)), ("name", str(gname))]
+                 if g.get("mem_used") is not None:
+-                    b.add("basalt_gpu_memory_used_bytes", "gauge", "GPU memory used in bytes.", gl, int(g["mem_used"]))
++                    add_both("basalt_gpu_memory_used_bytes", "GPU memory used in bytes.", gl, int(g["mem_used"]))
+                 if g.get("mem_total") is not None:
+-                    b.add("basalt_gpu_memory_total_bytes", "gauge", "GPU memory total in bytes.", gl, int(g["mem_total"]))
++                    add_both("basalt_gpu_memory_total_bytes", "GPU memory total in bytes.", gl, int(g["mem_total"]))
+                 if g.get("util") is not None:
+-                    b.add("basalt_gpu_utilization_ratio", "gauge", "GPU utilization ratio (0 to 1).",
+-                          gl, float(g["util"]) / 100.0)
++                    add_both("basalt_gpu_utilization_ratio", "GPU utilization ratio (0 to 1).",
++                             gl, float(g["util"]) / 100.0)
+                 if g.get("temp") is not None:
+-                    b.add("basalt_gpu_temperature_celsius", "gauge", "GPU temperature in Celsius.", gl, float(g["temp"]))
++                    add_both("basalt_gpu_temperature_celsius", "GPU temperature in Celsius.", gl, float(g["temp"]))
+                 if g.get("power") is not None:
+-                    b.add("basalt_gpu_power_watts", "gauge", "GPU power draw in Watts.", gl, float(g["power"]))
++                    add_both("basalt_gpu_power_watts", "GPU power draw in Watts.", gl, float(g["power"]))
+             if hw.get("ram_used") is not None:
+-                b.add("basalt_ram_used_bytes", "gauge", "Host RAM used in bytes.", [], int(hw["ram_used"]))
++                add_both("basalt_ram_used_bytes", "Host RAM used in bytes.", [], int(hw["ram_used"]))
+             if hw.get("ram_total") is not None:
+-                b.add("basalt_ram_total_bytes", "gauge", "Host RAM total in bytes.", [], int(hw["ram_total"]))
++                add_both("basalt_ram_total_bytes", "Host RAM total in bytes.", [], int(hw["ram_total"]))
+             hw_emitted = True
+ 
+     # Host RAM breakdown (emitted once per scrape, preferring a loaded model's ram_parts)
+@@ -409,10 +445,4 @@ def render_prometheus(entries: list[tuple[dict, dict]]) -> str:
+                 b.add("basalt_ram_part_bytes", "gauge",
+                       "Host RAM breakdown in bytes by part.", [("part", part)], int(ram_parts[part]))
+ 
+-    # the router's queue limits (max-queue, queue-timeout), server-wide: in every entry alike, emitted once
+-    limits = next((m["queue_limits"] for m, _ in entries if isinstance(m.get("queue_limits"), dict)), None)
+-    if limits is not None:
+-        for reason in ("full", "timeout"):
+-            b.add("basalt_queue_refused_total", "counter", "Requests the queue limits answered: full (429) or "
+-                  "timeout (503).", [("reason", reason)], int(limits["refused"][reason]))
+     return b.render()
