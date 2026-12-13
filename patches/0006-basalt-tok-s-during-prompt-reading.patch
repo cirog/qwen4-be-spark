@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OMP Agent <agent@omp.local>
+Date: Sun, 13 Dec 2026 11:30:00 +0200
+Subject: [PATCH] Fix tok/s metric during prompt reading phase
+
+The _rate_of method returned 0.0 when first_token was None, which
+happens during the "reading the prompt" phase. This caused the
+basalt_decode_tokens_per_second metric to stay at 0 even while
+Basalt was actively processing requests.
+
+Fix: use s.get("started") as a fallback when first_token is None,
+so the metric returns a non-zero rate estimate during prompt reading.
+
+---
+ basalt-v0.7.3-spark-e53734476b/serve/service.py | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/basalt-v0.7.3-spark-e53734476b/serve/service.py b/basalt-v0.7.3-spark-e53734476b/serve/service.py
+--- a/basalt-v0.7.3-spark-e53734476b/serve/service.py
++++ b/basalt-v0.7.3-spark-e53734476b/serve/service.py
+@@ -1030,9 +1030,12 @@ class BasaltService:
+ 
+     @staticmethod
+     def _rate_of(s, rate):
+-        if not s.get("busy") or not s.get("first_token"):
++        if not s.get("busy"):
+             return 0.0
++        # During prompt reading (first_token is None), estimate from elapsed
++        # time and generated tokens so the metric is non-zero while busy.
++        first = s.get("first_token") or s.get("started")
++        if not first:
++            return 0.0
+         now = time.time()
+         newest = rate[-1] if rate else None
+         oldest = next(((t, g) for t, g in rate if now - t <= RATE_WINDOW_S), None)
+         if newest and oldest and newest[0] - oldest[0] >= RATE_MIN_SPAN_S:
+             return max(0.0, (newest[1] - oldest[1]) / (newest[0] - oldest[0]))
+-        return s["generated"] / max(RATE_MIN_SPAN_S, now - s["first_token"])
++        return s["generated"] / max(RATE_MIN_SPAN_S, now - first)
+ 
+     def _tok_s_mean(self):
+         """Mean tok/s since the first token."""
+-- 
+2.43.0

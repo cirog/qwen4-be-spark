@@ -4,7 +4,9 @@ Written 9 Dec 2026, 10:47pm AEDT, when Aaron's Claude usage ran out. The master 
 Blackwellboy/qwen4-dense-weight-quant, branch `findings`, HANDOFF.md. Read it first if you have access.
 
 ## What this repo is
-The public one-Spark, one-user recipe: upstream Basalt `1a2f6c94` + patches 0001-0004 (0004 = DFlash2 drafter in NVFP4), the BE-Spark pack with the DFlash2 drafter built in, vision on (`"vision": "dynamic"`). Model: HF BlackwellBoy/Qwen4-35B-A3B-BE-Spark.
+The public one-Spark, one-user recipe: upstream Basalt `1a2f6c94` + patches 0001-0006 (0004 = DFlash2 drafter in NVFP4; 0006 = fix tok/s metric during prompt reading phase), the BE-Spark pack with the DFlash2 drafter built in, vision on (`"vision": "dynamic"`). Model: HF BlackwellBoy/Qwen4-35B-A3B-BE-Spark.
+
+Patch 0006 (`patches/0006-basalt-tok-s-during-prompt-reading.patch`) fixes `serve/service.py`: `_rate_of` returned 0.0 when `first_token` was None, which happens during the "reading the prompt" phase. The fix uses `s.get("started")` as a fallback so the metric returns a non-zero rate estimate during prompt reading, making `basalt_decode_tokens_per_second` non-zero while Basalt is actively processing requests.
 
 Basalt stays vanilla for monitoring: the engine only exposes its own metrics. Mapping to dashboard values happens in Prometheus and its consumers, not in the engine. CPU comes from node_exporter; GPU utilization, power, decode throughput, and running slots come from Basalt's own exposition (`basalt_gpu_utilization_ratio`, `basalt_gpu_power_watts`, `basalt_decode_tokens_per_second`, `basalt_requests_running`); network rates come from a standalone internet-only exporter; xyOps job count from its hub API. See the Talos repo's `30-operations/deployment/prometheus/README.md` for the stack.
 
